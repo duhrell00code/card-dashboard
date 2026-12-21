@@ -63,7 +63,7 @@ function resetText(cycleEnd) {
 // Large figures drop the cents, rounded down so they never overstate what is left.
 const left = n => n < 1 ? money(n) : 'S$' + Math.floor(n).toLocaleString('en-SG');
 
-// "UOB Preferred Platinum Visa Card" -> "Preferred Platinum" (the bank is shown beside it).
+// "UOB Preferred Platinum Visa Card" -> "Preferred Platinum" (the bank is the heading above it).
 function shortName(name, bank) {
   let s = name;
   if (bank && s.toLowerCase().startsWith(bank.toLowerCase() + ' ')) s = s.slice(bank.length + 1);
@@ -101,10 +101,18 @@ function groupCards(cards) {
   return groups;
 }
 
-function heading(g) {
-  const h = el('h3', '', g.title);
-  if (g.bank && g.title !== g.name) h.append(' ', el('span', 'bank', g.bank));
-  return h;
+const heading = g => el('h3', '', g.title);
+
+// Most left first inside a bank, then reached caps, then cards without a cap.
+// Banks follow the same order, by their best card.
+function byBank(groups) {
+  const best = g => g.capped.length ? Math.max(0, g.capped[0].remaining) : -1, banks = new Map();
+  [...groups].sort((a, b) => best(b) - best(a)).forEach(g => {
+    const name = g.bank.trim() || 'Other cards', key = name.toLowerCase();
+    if (!banks.has(key)) banks.set(key, { name, list: [] });
+    banks.get(key).list.push(g);
+  });
+  return [...banks.values()];
 }
 const spentText = c => c.cap > 0 ? money(c.spent) + ' of ' + money(c.cap) : money(c.spent) + ' spent this cycle';
 
@@ -165,7 +173,7 @@ function cardView(g) {
     g.capped.forEach(c => sum.append(capRow(c, el('h4', '', c.label))));
   } else if (g.capped.length) sum.append(capRow(g.items[0], heading(g)));
   else sum.append(heading(g));
-  if (!g.capped.length) sum.append(metaRow(spentText({ spent: g.items.reduce((a, c) => a + c.spent, 0) })));
+  if (!g.capped.length) sum.append(metaRow('No cap, ' + spentText({ spent: g.items.reduce((a, c) => a + c.spent, 0) })));
   if (g.toQualify > 0) sum.append(el('p', 'min', money(g.toQualify) + (g.split ? ' more in total to unlock bonus' : ' more to unlock bonus')));
   g.items.forEach(c => { if (g.split || c.cap > 0) more.append(metaRow(c.label || 'Spent', spentText(c))); });
   more.append(metaRow(resetText(g.cycleEnd)));
@@ -342,14 +350,7 @@ function render() {
   document.querySelectorAll('#nav button').forEach(b => { if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (data && tab !== 'cards') out.push(...(tx ? (tab === 'spending' ? spendingView(tx) : transactionsView(tx)) : [el('p', 'note', busy ? 'Loading…' : 'Nothing loaded yet. Tap Refresh.')]));
   else if (data) {
-    const groups = groupCards(data.cards);
-    const capped = groups.filter(g => g.capped.length).sort((a, b) => b.capped[0].remaining - a.capped[0].remaining);
-    const open = capped.filter(g => g.capped[0].remaining > 0), full = capped.filter(g => g.capped[0].remaining <= 0);
-    [['', open], ['Cap reached', full], ['No cap', groups.filter(g => !g.capped.length)]].forEach(([title, list]) => {
-      if (!list.length) return;
-      if (title) out.push(el('h2', '', title));
-      out.push(...list.map(cardView));
-    });
+    byBank(groupCards(data.cards)).forEach(b => out.push(el('h2', 'bank', b.name), ...b.list.map(cardView)));
     if (!out.length) out.push(el('p', 'note', 'No active cards in the Cards tab.'));
   }
   $('cards').replaceChildren(...out);
