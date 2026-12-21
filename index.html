@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f5f5f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151514" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cards">
+<title>Cards</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-512.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Left to spend</h1>
+      <p id="status" role="status"></p>
+    </div>
+    <button id="refresh" type="button" hidden>Refresh</button>
+  </header>
+  <form id="setup" hidden>
+    <label for="link">Tracker link</label>
+    <p id="hint">Paste your web app link, including the token. It is saved only on this device.</p>
+    <input id="link" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="hint setup-error" required>
+    <p id="setup-error" role="alert"></p>
+    <button type="submit">Connect</button>
+  </form>
+  <div id="cards"></div>
+  <button id="disconnect" type="button" hidden>Disconnect this device</button>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
