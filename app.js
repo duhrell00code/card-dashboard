@@ -27,7 +27,7 @@ function cleanLink(text) {
 
 async function getSummary(link) {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 45000);
+  const timer = setTimeout(() => abort.abort(), 90000);
   try {
     const res = await fetch(link, { cache: 'no-store', credentials: 'omit', signal: abort.signal });
     const data = await res.json();
@@ -239,12 +239,14 @@ $('setup').addEventListener('submit', async ev => {
   $('setup-error').textContent = '';
   if (!link) { $('setup-error').textContent = 'That should be a script.google.com link ending in /exec?token=…'; return; }
   button.disabled = true; button.textContent = 'Connecting…';
+  const slow = setTimeout(() => { button.textContent = 'Still connecting, this can take a minute…'; }, 8000);
   try {
     const data = await getSummary(link);
     save(LINK_KEY, link); save(DATA_KEY, data);
     $('link').value = ''; lastTry = Date.now();
     render();
   } catch (e) { $('setup-error').textContent = e.message; }
+  clearTimeout(slow);
   button.disabled = false; button.textContent = 'Connect';
 });
 $('refresh').addEventListener('click', refresh);
