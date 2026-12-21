@@ -20,7 +20,7 @@
 <main>
   <header>
     <div>
-      <h1>Left to spend</h1>
+      <h1 id="title">Left to spend</h1>
       <p id="status" role="status"></p>
     </div>
     <button id="refresh" type="button" hidden>Refresh</button>
@@ -35,6 +35,11 @@
   <div id="cards"></div>
   <button id="disconnect" type="button" hidden>Disconnect this device</button>
 </main>
+<nav id="nav" aria-label="Main" hidden><div>
+  <button type="button" data-tab="cards">Cards</button>
+  <button type="button" data-tab="spending">Spending</button>
+  <button type="button" data-tab="transactions">Transactions</button>
+</div></nav>
 <script src="app.js"></script>
 </body>
 </html>

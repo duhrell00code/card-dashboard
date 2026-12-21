@@ -1,9 +1,9 @@
 'use strict';
 // The tracker link (with its token) and last response live only in localStorage.
 // Never commit either to this public repo.
-const LINK_KEY = 'miles.link', DATA_KEY = 'miles.summary', OTHER_KEY = 'miles.otherOpen';
+const LINK_KEY = 'miles.link', DATA_KEY = 'miles.summary', TX_KEY = 'miles.tx', CAT_KEY = 'miles.categories';
 const $ = id => document.getElementById(id);
-let busy = false, failed = '', lastTry = 0, hiddenAt = 0;
+let tab = 'cards', range = 'week', by = 'category', busy = false, failed = '', lastTry = 0, hiddenAt = 0;
 
 function read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
 function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* still works, just no cache */ } }
@@ -25,14 +25,14 @@ function cleanLink(text) {
   } catch (e) { return null; }
 }
 
-async function getSummary(link) {
+async function getJson(link, ok) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 90000);
   try {
     const res = await fetch(link, { cache: 'no-store', credentials: 'omit', signal: abort.signal });
     const data = await res.json();
     if (data.error === 'unauthorized') throw new Error('The token was not accepted.');
-    if (!Array.isArray(data.cards)) throw new Error('The tracker sent an unexpected reply.');
+    if (!ok(data)) throw new Error('The tracker sent an unexpected reply.');
     return data;
   } catch (e) {
     if (/^The t/.test(e.message)) throw e;
@@ -40,10 +40,18 @@ async function getSummary(link) {
   } finally { clearTimeout(timer); }
 }
 
+const getSummary = link => getJson(link, d => Array.isArray(d.cards));
+// An older script ignores mode=month and answers with the card summary; then
+// fall back to the 20 latest transactions, which every version supports.
+async function getTransactions(link) {
+  const d = await getJson(link + '&mode=month', x => Array.isArray(x.transactions) || Array.isArray(x.cards));
+  return d.months ? d : getJson(link + '&mode=recent&limit=20', x => Array.isArray(x.transactions));
+}
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
+
 // cycleEnd is the last day of the cycle in Singapore, so it resets the day after.
 function daysToReset(cycleEnd) {
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
-  return Math.round((Date.parse(cycleEnd) - Date.parse(today)) / 86400000) + 1;
+  return Math.round((Date.parse(cycleEnd) - Date.parse(today())) / 86400000) + 1;
 }
 function resetText(cycleEnd) {
   const days = daysToReset(cycleEnd);
@@ -100,8 +108,7 @@ function heading(g) {
 }
 const spentText = c => c.cap > 0 ? money(c.spent) + ' of ' + money(c.cap) : money(c.spent) + ' spent this cycle';
 
-// 50 squares, each 2% of the cap, filling left to right. Any spend shows at least
-// one, and the bar only looks full once the cap is reached.
+// Rows of squares that fill left to right.
 const filled = new Set();   // bars that have already played their fill this visit
 const watcher = 'IntersectionObserver' in window && new IntersectionObserver(entries => entries.forEach(e => {
   if (!e.isIntersecting) return;
@@ -110,28 +117,35 @@ const watcher = 'IntersectionObserver' in window && new IntersectionObserver(ent
   e.target.classList.replace('wait', 'go');
 }), { threshold: 0.6 });
 
-function squares(c) {
-  const n = c.spent <= 0 ? 0 : c.remaining <= 0 ? 50 : Math.min(49, Math.max(1, Math.round(c.spent / c.cap * 50)));
+// rows: [filled count, class] per row. key: identifies the bar so it only plays once.
+function grid(cols, rows, key) {
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), box = el('div', 'squares');
-  svg.setAttribute('viewBox', '0 0 323 24');
+  svg.setAttribute('viewBox', '0 0 ' + (cols * 13 - 2) + ' ' + (rows.length * 13 - 2));
   svg.setAttribute('aria-hidden', 'true');
-  for (let i = 0; i < 50; i++) {
-    const q = document.createElementNS(NS, 'rect'), col = i >> 1;
-    Object.entries({ x: col * 13, y: i % 2 * 13, width: 11, height: 11, rx: 2.5, class: i < n ? 'on' : 'off' }).forEach(([k, v]) => q.setAttribute(k, v));
-    q.style.setProperty('--c', col);
-    svg.append(q);
-  }
+  rows.forEach(([n, cls], y) => {
+    for (let x = 0; x < cols; x++) {
+      const r = document.createElementNS(NS, 'rect');
+      Object.entries({ x: x * 13, y: y * 13, width: 11, height: 11, rx: 2.5, class: x < n ? cls : 'off' }).forEach(([k, v]) => r.setAttribute(k, v));
+      r.style.setProperty('--c', x * 25 / cols);
+      svg.append(r);
+    }
+  });
   box.append(svg);
-  box.dataset.key = c.card;
-  if (watcher && !filled.has(c.card)) { box.classList.add('wait'); watcher.observe(box); }
+  box.dataset.key = key;
+  if (watcher && !filled.has(key)) { box.classList.add('wait'); watcher.observe(box); }
   return box;
 }
+// A card's cap as 20 squares, 5% each. Any spend shows one; only a reached cap looks full.
+function squares(c) {
+  const n = c.spent <= 0 ? 0 : c.remaining <= 0 ? 20 : Math.min(19, Math.max(1, Math.round(c.spent / c.cap * 20)));
+  return grid(10, [[Math.ceil(n / 2), 'on'], [Math.floor(n / 2), 'on']], c.card);
+}
 
-// Heading, amount left and squares. The large amount always means money left.
-function capRows(c, title) {
-  const top = el('div', 'top');
-  top.append(title, el('span', 'amount', c.remaining <= 0 ? 'Full' : left(c.remaining)));
-  return [top, squares(c)];
+// One compact line: name, squares, amount. The amount always means money left.
+function capRow(c, title) {
+  const row = el('div', 'line' + level(c));
+  row.append(title, squares(c), el('span', 'amount', c.remaining <= 0 ? 'Full' : left(c.remaining)));
+  return row;
 }
 const level = c => c.remaining <= 0 ? ' full' : c.pctOfCap >= 0.8 ? ' warn' : '';
 
@@ -141,44 +155,162 @@ function metaRow(...texts) {
   return m;
 }
 
+const openCards = new Set();
+
+// Closed: one line per cap. Tap to open spend, reset date and this cycle's transactions.
 function cardView(g) {
-  const box = el('article', 'card'), reset = resetText(g.cycleEnd);
+  const box = el('details', 'card'), sum = el('summary'), more = el('div', 'more');
   if (g.split) {
-    const head = metaRow(reset);
-    head.classList.add('head');
-    head.prepend(heading(g));
-    box.append(head);
-    // Uncapped categories are listed separately, unless the card has nothing else.
-    (g.capped.length ? g.capped : g.uncapped).forEach(c => {
-      const row = el('div', 'bucket' + (c.cap > 0 ? level(c) : ''));
-      row.append(...(c.cap > 0 ? capRows(c, el('h4', '', c.label)) : [el('h4', '', c.label)]), metaRow(spentText(c)));
-      box.append(row);
-    });
-    if (g.toQualify > 0) box.append(el('p', 'min', money(g.toQualify) + ' more in total to unlock bonus'));
-  } else {
-    const c = g.items[0];
-    if (c.cap > 0) { box.className += level(c); box.append(...capRows(c, heading(g))); }
-    else box.append(heading(g));
-    box.append(metaRow(spentText(c), reset));
-    if (g.toQualify > 0) box.append(el('p', 'min', money(g.toQualify) + ' more to unlock bonus'));
-  }
+    sum.append(heading(g));
+    g.capped.forEach(c => sum.append(capRow(c, el('h4', '', c.label))));
+  } else if (g.capped.length) sum.append(capRow(g.items[0], heading(g)));
+  else sum.append(heading(g));
+  if (!g.capped.length) sum.append(metaRow(spentText({ spent: g.items.reduce((a, c) => a + c.spent, 0) })));
+  if (g.toQualify > 0) sum.append(el('p', 'min', money(g.toQualify) + (g.split ? ' more in total to unlock bonus' : ' more to unlock bonus')));
+  g.items.forEach(c => { if (g.split || c.cap > 0) more.append(metaRow(c.label || 'Spent', spentText(c))); });
+  more.append(metaRow(resetText(g.cycleEnd)));
+  const tx = read(TX_KEY), names = g.items.map(c => c.card), start = g.items[0].cycleStart || '';
+  const list = tx ? tx.transactions.filter(t => names.includes(t.card) && t.date >= start) : [];
+  if (list.length) more.append(...list.slice(0, 5).map(t => txRow(t, true)));
+  if (list.length > 5) more.append(el('p', 'meta', (list.length - 5) + ' more in Transactions'));
+  box.append(sum, more);
+  box.open = openCards.has(g.name);
+  box.addEventListener('toggle', () => { if (box.open) openCards.add(g.name); else openCards.delete(g.name); });
   return box;
 }
 
-// Uncapped categories of split cards, tucked away; remembers whether it was open.
-function otherView(groups) {
-  const rows = groups.filter(g => g.split && g.capped.length)
-    .flatMap(g => g.uncapped.map(c => {
-      const row = el('div', 'other');
-      row.append(el('h4', '', g.title + ', ' + c.label), metaRow(spentText(c)));
-      return row;
-    }));
-  if (!rows.length) return null;
-  const box = el('details');
-  box.open = read(OTHER_KEY) === true;
-  box.append(el('summary', '', 'Uncapped categories (' + rows.length + ')'), ...rows);
-  box.addEventListener('toggle', () => save(OTHER_KEY, box.open));
+// ---- Transactions and spending ----
+const ICONS = {
+  Dining: 'M7 3v8m-3-8v5a3 3 0 0 0 6 0V3M7 11v10M17 3c-2 1-3 4-3 7 0 2 1 3 3 3V3zm0 10v8', Groceries: 'M3 4h2l2.5 11h10L20 7H6M9 20h.01M16 20h.01',
+  Transport: 'M5 16V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v9zM5 11h14M8 16l-2 4M16 16l2 4M9 13.5h.01M15 13.5h.01', Shopping: 'M5 8h14l1 13H4zM9 10V7a3 3 0 0 1 6 0v3',
+  Travel: 'M3 13l18-8-6 16-3-7z', Bills: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', Health: 'M9 4h6v5h5v6h-5v5H9v-5H4V9h5z', Fun: 'M4 7h16v4a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4zM14 7v11',
+  Other: 'M5 12h.01M12 12h.01M19 12h.01', cards: 'M3 6h18v13H3zM3 10h18M6 15h4', spending: 'M5 20v-7M12 20V4M19 20V9', transactions: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+};
+function icon(name) {
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'ico'); svg.setAttribute('aria-hidden', 'true');
+  p.setAttribute('d', ICONS[name]); svg.append(p);
+  return svg;
+}
+// First match wins. A category picked by hand (saved on this device) beats these.
+const RULES = [
+  ['Dining', /grab ?food|food ?panda|deliveroo|restaurant|cafe|coffee|kopi|toast|baker|bistro|starbucks|mcdonald|kfc|burger|pizza|sushi|ramen|noodle|kitchen|dining|food|\btea\b|\beat/i],
+  ['Groceries', /fairprice|ntuc|sheng siong|cold storage|giant|donki|redmart|supermarket|market|grocer/i],
+  ['Travel', /airline|airways|scoot|agoda|booking\.com|airbnb|hotel|resort|trip\.com|klook|expedia/i],
+  ['Transport', /grab|gojek|tada|taxi|\bcab|cabcharge|comfort|\bbus\b|\bmrt\b|smrt|ez-?link|simplygo|transit|shell|esso|caltex|\bspc\b|sinopec|petrol|parking/i],
+  ['Health', /clinic|dental|hospital|pharmac|medical|watsons|guardian/i],
+  ['Bills', /singtel|starhub|\bm1\b|circles|sp services|insurance|town council|netflix|spotify|apple\.com|icloud|google|openai|anthropic|telecom|utilities/i],
+  ['Fun', /cinema|cineplex|golden village|shaw|cathay|steam|playstation|nintendo|sistic|ticket/i],
+  ['Shopping', /shopee|lazada|amazon|uniqlo|ikea|zara|taobao|decathlon|courts|qoo10|shein|muji|store|shop|mall/i],
+];
+const merchantOf = t => (t.merchant || 'Unknown merchant').trim();
+function categoryOf(t) {
+  const m = merchantOf(t), saved = (read(CAT_KEY) || {})[m.toLowerCase()];
+  return saved && ICONS[saved] ? saved : (RULES.find(([, re]) => re.test(m)) || ['Other'])[0];
+}
+const counted = t => t.status === 'needs-review' ? 0 : t.amountSGD || 0;
+const total = list => list.reduce((a, t) => a + counted(t), 0);
+function cardParts(t) {
+  const m = /^(.*\S)\s*\(([^)]*)\)$/.exec(t.card || '');
+  return { name: shortName(m ? m[1] : t.card || 'Unknown card', t.bank), label: m ? m[2] : '' };
+}
+const dayName = d => d === today() ? 'Today' : new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+function txRow(t, inCard) {
+  const p = cardParts(t), known = t.amountSGD != null && t.status !== 'needs-review', omitted = known && t.amountSGD === 0 && t.amount;
+  const row = el('div', 'item' + (omitted ? ' omitted' : '')), tile = el('span', 'tile'), text = el('div'), end = el('div', 'end');
+  tile.append(icon(categoryOf(t)));
+  const where = inCard ? [dayName(t.date), p.label] : [p.name, p.label === 'awaiting poll' ? 'waiting for your poll answer' : p.label];
+  text.append(el('b', '', merchantOf(t)), el('p', 'meta', where.filter(Boolean).join(', ')));
+  const original = (t.currency || '') + ' ' + Number(t.amount || 0).toFixed(2);
+  end.append(el('span', 'num', known && !omitted ? money(t.amountSGD) : t.currency === 'SGD' ? money(t.amount || 0) : original));
+  const note = omitted ? 'Omitted' : !known ? 'Not counted yet' : t.type === 'refund' ? 'Refund' : t.status === 'fx-estimated' ? '≈ ' + original : '';
+  if (note) end.append(el('p', 'meta', note));
+  row.append(tile, text, end);
+  return row;
+}
+
+function transactionsView(tx) {
+  const out = [], days = [...new Set(tx.transactions.map(t => t.date))].filter(Boolean);
+  days.forEach(d => {
+    const list = tx.transactions.filter(t => t.date === d), head = el('h2'), box = el('div', 'list');
+    head.append(el('span', '', dayName(d)), el('span', 'num', money(total(list))));
+    box.append(...list.map(t => txRow(t)));
+    out.push(head, box);
+  });
+  if (!days.length) out.push(el('p', 'meta', 'No transactions yet.'));
+  if (!tx.months) out.push(el('p', 'note', 'Showing the latest 20. Update the Google script to see two full months.'));
+  return out;
+}
+
+function seg(options, current, label, pick) {
+  const box = el('div', 'seg');
+  box.setAttribute('role', 'group'); box.setAttribute('aria-label', label);
+  options.forEach(([v, text]) => {
+    const b = el('button', '', text);
+    b.type = 'button'; b.setAttribute('aria-pressed', v === current);
+    b.addEventListener('click', () => { pick(v); render(); document.querySelector('.seg[aria-label="' + label + '"] [aria-pressed=true]').focus({ preventScroll: true }); });
+    box.append(b);
+  });
   return box;
+}
+
+function spendingView(tx) {
+  if (!tx.months) return [el('p', 'note', 'Spending needs the updated Google script. Once it is deployed, tap Refresh.')];
+  const month = tx.month, monthTx = tx.transactions.filter(t => (t.date || '').startsWith(month)), sum = total(monthTx);
+  const mName = (m, len) => new Date(m + '-01T00:00:00Z').toLocaleDateString('en-SG', { month: len, timeZone: 'UTC' });
+  const panel = el('section', 'panel'), top = el('div', 'top');
+  top.append(el('span', 'meta', 'Spent in ' + mName(month, 'long')), seg([['week', 'Weekly'], ['month', 'Monthly']], range, 'Chart range', v => { range = v; }));
+  panel.append(top, el('p', 'total', money(sum)));
+
+  const COLS = 20, day = t => +t.date.slice(8), last = tx.transactions.filter(t => t.date && !t.date.startsWith(month));
+  const end = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate();
+  const data = range === 'week'
+    ? [[1, 7], [8, 14], [15, 21], [22, 28], [29, 31]].filter(([a]) => a <= end).map(([a, b]) => {
+        const inWeek = t => day(t) >= a && day(t) <= b;
+        return { label: a === Math.min(b, end) ? '' + a : a + '–' + Math.min(b, end), v: total(monthTx.filter(inWeek)), was: total(last.filter(inWeek)), ahead: month + '-' + String(a).padStart(2, '0') > today() };
+      })
+    : tx.months.map(m => ({ label: mName(m.month, 'short'), v: m.total, now: m.month === month }));
+  const peak = Math.max(1, ...data.map(d => Math.max(d.v, d.was || 0)));
+  const unit = [5, 10, 20, 25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000].find(u => peak / u <= COLS) || Math.ceil(peak / COLS / 500) * 500;
+  const n = v => v > 0 ? Math.max(1, Math.round(v / unit)) : 0, whole = v => (v < 0 ? '-' : '') + 'S$' + Math.round(Math.abs(v)).toLocaleString('en-SG');
+  const legend = el('div', 'legend meta');
+  (range === 'week' ? [['on', 'This month'], ['was', 'Last month']] : [['on', 'Spent']]).forEach(([c, t]) => { const s = el('span', '', t); s.prepend(el('i', c)); legend.append(s); });
+  legend.append(el('span', 'unit', '1 square = S$' + unit));
+  panel.append(legend);
+  data.forEach(d => {
+    const row = el('div', 'bar'), v = el('span', 'v');
+    v.append(el('b', 'num', d.ahead ? '–' : whole(d.v)));
+    if (range === 'week') v.append(el('span', 'num meta', whole(d.was)));
+    row.append(el('span', d.now ? 'nowm' : 'meta', d.label), grid(COLS, range === 'week' ? [[n(d.v), 'on'], [n(d.was), 'was']] : [[n(d.v), 'on']], 'chart|' + range + d.label), v);
+    panel.append(row);
+  });
+
+  const groups = new Map(), key = t => by === 'category' ? categoryOf(t) : by === 'card' ? cardParts(t).name : merchantOf(t);
+  monthTx.filter(t => counted(t) !== 0).forEach(t => groups.set(key(t), [...(groups.get(key(t)) || []), t]));
+  const list = el('div', 'list');
+  [...groups].sort((a, b) => total(b[1]) - total(a[1])).forEach(([k, l]) => {
+    const row = el('div', 'item share'), tile = el('span', 'tile'), text = el('div'), e = el('div', 'end'), pct = sum > 0 ? total(l) / sum : 0;
+    tile.append(icon(by === 'category' ? k : by === 'card' ? 'cards' : categoryOf(l[0])));
+    text.append(el('b', '', k));
+    if (by === 'merchant') text.append(categoryPicker(l[0])); else text.append(el('p', 'meta', l.length + (l.length === 1 ? ' transaction' : ' transactions')));
+    e.append(el('span', 'num', money(total(l))), el('p', 'meta num', (pct * 100).toFixed(1) + '%'));
+    row.append(tile, text, e, grid(25, [[Math.max(pct > 0 ? 1 : 0, Math.min(25, Math.round(pct * 25))), 'on']], by + '|' + k));
+    list.append(row);
+  });
+  const out = [panel, el('h2', '', 'Breakdown'), seg([['category', 'Categories'], ['card', 'Cards'], ['merchant', 'Merchants']], by, 'Breakdown', v => { by = v; }), groups.size ? list : el('p', 'note', 'Nothing spent this month yet.')];
+  if (by === 'category') out.push(el('p', 'note', 'Categories are guessed from the merchant name. Change one under Merchants.'));
+  const waiting = monthTx.filter(t => t.status === 'needs-review' || t.amountSGD == null).length;
+  if (waiting) out.push(el('p', 'note', waiting + (waiting === 1 ? ' transaction is' : ' transactions are') + ' not counted yet because the amount needs checking in the Sheet.'));
+  return out;
+}
+
+function categoryPicker(t) {
+  const s = el('select'), m = merchantOf(t);
+  s.setAttribute('aria-label', 'Category for ' + m);
+  ['Dining', 'Groceries', 'Transport', 'Shopping', 'Travel', 'Bills', 'Health', 'Fun', 'Other'].forEach(c => s.append(new Option(c, c, false, c === categoryOf(t))));
+  s.addEventListener('change', () => { save(CAT_KEY, { ...(read(CAT_KEY) || {}), [m.toLowerCase()]: s.value }); render(); });
+  return s;
 }
 
 function age(iso) {
@@ -193,7 +325,8 @@ function age(iso) {
 function renderStatus() {
   const link = read(LINK_KEY), data = link && read(DATA_KEY);
   $('setup').hidden = !!link;
-  $('refresh').hidden = $('disconnect').hidden = !link;
+  $('refresh').hidden = $('nav').hidden = !link;
+  $('disconnect').hidden = !link || tab !== 'cards';
   $('refresh').disabled = busy;
   const when = data ? 'Updated ' + age(data.updatedAt) : '';
   $('status').textContent = !link ? '' : failed ? failed + (when ? ' ' + when + '.' : '') : busy ? (when ? when + ', refreshing…' : 'Loading…') : when;
@@ -204,20 +337,20 @@ function render() {
   renderStatus();
   const data = read(LINK_KEY) && read(DATA_KEY);
   if (watcher) watcher.disconnect();
-  const out = [];
-  if (data) {
+  const out = [], tx = read(TX_KEY);
+  $('title').textContent = data && tab !== 'cards' ? { spending: 'Spending', transactions: 'Transactions' }[tab] : 'Left to spend';
+  document.querySelectorAll('#nav button').forEach(b => { if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  if (data && tab !== 'cards') out.push(...(tx ? (tab === 'spending' ? spendingView(tx) : transactionsView(tx)) : [el('p', 'note', busy ? 'Loading…' : 'Nothing loaded yet. Tap Refresh.')]));
+  else if (data) {
     const groups = groupCards(data.cards);
     const capped = groups.filter(g => g.capped.length).sort((a, b) => b.capped[0].remaining - a.capped[0].remaining);
     const open = capped.filter(g => g.capped[0].remaining > 0), full = capped.filter(g => g.capped[0].remaining <= 0);
-    const uncapped = groups.filter(g => !g.capped.length);
-    [['', open], ['Cap reached', full], ['No cap', uncapped]].forEach(([title, list]) => {
+    [['', open], ['Cap reached', full], ['No cap', groups.filter(g => !g.capped.length)]].forEach(([title, list]) => {
       if (!list.length) return;
       if (title) out.push(el('h2', '', title));
-      list.forEach(g => out.push(cardView(g)));
+      out.push(...list.map(cardView));
     });
-    const other = otherView(groups);
-    if (other) out.push(other);
-    if (!out.length) out.push(el('p', 'meta', 'No active cards in the Cards tab.'));
+    if (!out.length) out.push(el('p', 'note', 'No active cards in the Cards tab.'));
   }
   $('cards').replaceChildren(...out);
 }
@@ -228,11 +361,17 @@ async function refresh() {
   busy = true; failed = ''; lastTry = Date.now(); renderStatus();
   try {
     const data = await getSummary(link);
-    if (read(LINK_KEY) === link) save(DATA_KEY, data);
+    if (read(LINK_KEY) === link) { save(DATA_KEY, data); render(); }
+    const tx = await getTransactions(link);
+    if (read(LINK_KEY) === link) save(TX_KEY, tx);
   } catch (e) { failed = e.message; }
   busy = false; render();
 }
 
+document.querySelectorAll('#nav button').forEach(b => {
+  b.prepend(icon(b.dataset.tab));
+  b.addEventListener('click', () => { if (tab !== b.dataset.tab) { tab = b.dataset.tab; filled.clear(); render(); } scrollTo(0, 0); });
+});
 $('setup').addEventListener('submit', async ev => {
   ev.preventDefault();
   const button = $('setup').querySelector('button'), link = cleanLink($('link').value);
@@ -243,17 +382,18 @@ $('setup').addEventListener('submit', async ev => {
   try {
     const data = await getSummary(link);
     save(LINK_KEY, link); save(DATA_KEY, data);
-    $('link').value = ''; lastTry = Date.now();
+    $('link').value = '';
     render();
+    refresh();
   } catch (e) { $('setup-error').textContent = e.message; }
   clearTimeout(slow);
   button.disabled = false; button.textContent = 'Connect';
 });
 $('refresh').addEventListener('click', refresh);
 $('disconnect').addEventListener('click', () => {
-  if (!confirm('Remove the tracker link and saved numbers from this device?')) return;
-  localStorage.removeItem(LINK_KEY); localStorage.removeItem(DATA_KEY); localStorage.removeItem(OTHER_KEY);
-  failed = ''; filled.clear(); render();
+  if (!confirm('Remove the tracker link, saved numbers and your category choices from this device?')) return;
+  localStorage.removeItem(LINK_KEY); localStorage.removeItem(DATA_KEY); localStorage.removeItem(TX_KEY); localStorage.removeItem(CAT_KEY);
+  failed = ''; tab = 'cards'; filled.clear(); render();
 });
 // Reopening from the home screen often resumes the old page instead of loading it.
 document.addEventListener('visibilitychange', () => {
