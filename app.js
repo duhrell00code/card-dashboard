@@ -1,7 +1,7 @@
 'use strict';
 // The tracker link (with its token) and last response live only in localStorage.
 // Never commit either to this public repo.
-const LINK_KEY = 'miles.link', DATA_KEY = 'miles.summary', TX_KEY = 'miles.tx', CAT_KEY = 'miles.categories';
+const LINK_KEY = 'miles.link', DATA_KEY = 'miles.summary', TX_KEY = 'miles.tx', CAT_KEY = 'miles.categories', WRITE_KEY = 'miles.write';
 const $ = id => document.getElementById(id);
 let tab = 'cards', range = 'week', by = 'category', busy = false, failed = '', lastTry = 0, hiddenAt = 0;
 
@@ -25,11 +25,11 @@ function cleanLink(text) {
   } catch (e) { return null; }
 }
 
-async function getJson(link, ok) {
+async function getJson(link, ok, body) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 90000);
   try {
-    const res = await fetch(link, { cache: 'no-store', credentials: 'omit', signal: abort.signal });
+    const res = await fetch(link, { cache: 'no-store', credentials: 'omit', signal: abort.signal, ...(body && { method: 'POST', body: JSON.stringify(body) }) });
     const data = await res.json();
     if (data.error === 'unauthorized') throw new Error('The token was not accepted.');
     if (!ok(data)) throw new Error('The tracker sent an unexpected reply.');
@@ -232,10 +232,67 @@ function txRow(t, inCard) {
   text.append(el('b', '', merchantOf(t)), el('p', 'meta', where.filter(Boolean).join(', ')));
   const original = (t.currency || '') + ' ' + Number(t.amount || 0).toFixed(2);
   end.append(el('span', 'num', known && !omitted ? money(t.amountSGD) : t.currency === 'SGD' ? money(t.amount || 0) : original));
-  const note = omitted ? 'Omitted' : !known ? 'Not counted yet' : t.type === 'refund' ? 'Refund' : t.status === 'fx-estimated' ? '≈ ' + original : '';
-  if (note) end.append(el('p', 'meta', note));
+  const saving = pending.has(t.id), note = saving ? 'Saving…' : omitted ? 'Omitted' : !known ? 'Not counted yet' : t.type === 'refund' ? 'Refund' : t.status === 'fx-estimated' ? '≈ ' + original : '';
+  const acts = el('div', 'acts');
+  if (note) acts.append(el('p', 'meta', note));
+  if (t.id && !saving && t.status !== 'needs-review' && (omitted || t.amountSGD !== 0)) {
+    const b = el('button', 'omit', omitted ? 'Restore' : 'Omit');
+    b.type = 'button'; b.dataset.id = t.id;
+    b.setAttribute('aria-label', b.textContent + ' ' + merchantOf(t) + ', ' + original);
+    b.addEventListener('click', () => setOmitted(t.id, !omitted));
+    acts.append(b);
+  }
+  end.append(acts);
   row.append(tile, text, end);
+  if (omitError && omitError.id === t.id) { const p = el('p', 'fail', omitError.text); p.setAttribute('role', 'alert'); row.append(p); }
   return row;
+}
+
+// ---- Omit and restore ----
+const pending = new Set();
+let omitError = null, edits = 0, queue = Promise.resolve(), waiting = null;
+const OMIT_ERRORS = {
+  'omit-not-set-up': 'Add WEBAPP_WRITE_TOKEN to the script first.',
+  busy: 'The tracker is busy logging. Try again in a minute.',
+  'not-found': 'This charge was not found in the Sheet. Refresh and try again.',
+  'amount-unknown': 'The original amount is missing. Fix this one in the Sheet.',
+};
+function askToken(id, omit, error) {
+  waiting = [id, omit];
+  $('ask-error').textContent = error || '';
+  if (!$('ask').open) $('ask').showModal();
+}
+function setOmitted(id, omit) {
+  if (pending.has(id)) return;
+  if (!read(WRITE_KEY)) return askToken(id, omit);
+  pending.add(id); omitError = null; render();
+  queue = queue.then(() => sendOmit(id, omit));   // one at a time, so replies arrive in order
+}
+async function sendOmit(id, omit) {
+  const link = read(LINK_KEY), token = read(WRITE_KEY);
+  let error = '';
+  try {
+    if (!link || !token) throw new Error('Not saved. Try again.');
+    const d = await getJson(link.split('?')[0], x => x.ok || x.error, { action: 'omit', token, id, omit });
+    if (d.error) throw new Error(OMIT_ERRORS[d.error] || 'Not saved. Try again.');
+    if (read(LINK_KEY) === link) {
+      edits++;   // a refresh that started before this is now out of date
+      const tx = read(TX_KEY), t = tx && tx.transactions.find(x => x.id === id);
+      if (t) {
+        const before = counted(t), m = (tx.months || []).find(x => x.month === (t.date || '').slice(0, 7));
+        t.amountSGD = d.amountSGD;
+        if (m) m.total = Math.round((m.total + counted(t) - before) * 100) / 100;
+        save(TX_KEY, tx);
+      }
+      if (d.summary) save(DATA_KEY, d.summary);
+    }
+  } catch (e) { error = e.message; }
+  pending.delete(id);
+  if (error === 'The token was not accepted.') { localStorage.removeItem(WRITE_KEY); askToken(id, omit, 'That token was not accepted.'); }
+  else if (error) omitError = { id, text: error };
+  render();
+  const b = document.querySelector('.omit[data-id="' + id + '"]');
+  if (b && !$('ask').open && document.activeElement === document.body) b.focus({ preventScroll: true });
 }
 
 function transactionsView(tx) {
@@ -248,6 +305,7 @@ function transactionsView(tx) {
   });
   if (!days.length) out.push(el('p', 'meta', 'No transactions yet.'));
   if (!tx.months) out.push(el('p', 'note', 'Showing the latest 20. Update the Google script to see two full months.'));
+  else if (days.length && !tx.transactions.some(t => t.id)) out.push(el('p', 'note', 'Update the Google script to omit charges.'));
   return out;
 }
 
@@ -332,6 +390,7 @@ function age(iso) {
 
 function renderStatus() {
   const link = read(LINK_KEY), data = link && read(DATA_KEY);
+  document.documentElement.classList.toggle('locked', !!link);
   $('setup').hidden = !!link;
   $('refresh').hidden = $('nav').hidden = !link;
   $('disconnect').hidden = !link || tab !== 'cards';
@@ -360,18 +419,19 @@ async function refresh() {
   const link = read(LINK_KEY);
   if (!link || busy) return;
   busy = true; failed = ''; lastTry = Date.now(); renderStatus();
+  const at = edits, current = () => read(LINK_KEY) === link && edits === at;
   try {
     const data = await getSummary(link);
-    if (read(LINK_KEY) === link) { save(DATA_KEY, data); render(); }
+    if (current()) { save(DATA_KEY, data); render(); }
     const tx = await getTransactions(link);
-    if (read(LINK_KEY) === link) save(TX_KEY, tx);
+    if (current()) save(TX_KEY, tx);
   } catch (e) { failed = e.message; }
   busy = false; render();
 }
 
 document.querySelectorAll('#nav button').forEach(b => {
   b.prepend(icon(b.dataset.tab));
-  b.addEventListener('click', () => { if (tab !== b.dataset.tab) { tab = b.dataset.tab; filled.clear(); render(); } scrollTo(0, 0); });
+  b.addEventListener('click', () => { if (tab !== b.dataset.tab) { tab = b.dataset.tab; filled.clear(); render(); } main.scrollTop = 0; });
 });
 $('setup').addEventListener('submit', async ev => {
   ev.preventDefault();
@@ -391,10 +451,62 @@ $('setup').addEventListener('submit', async ev => {
   button.disabled = false; button.textContent = 'Connect';
 });
 $('refresh').addEventListener('click', refresh);
+$('ask-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const token = $('write').value.trim(), next = waiting;
+  if (!token) return;
+  save(WRITE_KEY, token);
+  $('ask').close();
+  if (next) setOmitted(...next);
+});
+$('ask-cancel').addEventListener('click', () => $('ask').close());
+$('ask').addEventListener('close', () => { $('write').value = ''; waiting = null; });
+
+// Pull down from the top to refresh. The Refresh button does the same.
+const main = document.querySelector('main'), PULL = 64;
+let pull = null, dist = 0;
+function movePull(px) {
+  dist = px;
+  main.style.transform = px ? 'translateY(' + px + 'px)' : '';
+  $('pull').classList.toggle('show', px > 0);
+}
+main.addEventListener('touchstart', e => {
+  pull = e.touches.length === 1 && read(LINK_KEY) && main.scrollTop <= 0 && !$('pull').classList.contains('busy')
+    ? { x: e.touches[0].clientX, y: e.touches[0].clientY, on: false } : null;
+  if (pull) main.classList.remove('settle');
+}, { passive: true });
+main.addEventListener('touchmove', e => {
+  if (!pull) return;
+  const dx = e.touches[0].clientX - pull.x, dy = e.touches[0].clientY - pull.y;
+  if (!pull.on) {
+    if (!dy && Math.abs(dx) < 3) return;   // no direction yet
+    if (e.touches.length > 1 || dy <= 0 || Math.abs(dx) > dy) { pull = null; return; }   // a scroll, not a pull
+    pull.on = true;
+  }
+  e.preventDefault();
+  movePull(Math.min(110, Math.max(0, dy) * 0.5));
+  [...$('pull').children].forEach((s, i) => s.classList.toggle('on', dist >= PULL * (i + 1) / 5));
+}, { passive: false });
+async function endPull(e) {
+  if (!pull || !pull.on) { pull = null; return; }
+  const go = e.type === 'touchend' && dist >= PULL;
+  pull = null;
+  main.classList.add('settle');
+  if (go) {
+    $('pull').classList.add('busy');
+    movePull(40);
+    await Promise.all([refresh(), new Promise(r => setTimeout(r, 500))]);
+    $('pull').classList.remove('busy');
+  }
+  movePull(0);
+}
+main.addEventListener('touchend', endPull);
+main.addEventListener('touchcancel', endPull);
+
 $('disconnect').addEventListener('click', () => {
   if (!confirm('Remove the tracker link, saved numbers and your category choices from this device?')) return;
-  localStorage.removeItem(LINK_KEY); localStorage.removeItem(DATA_KEY); localStorage.removeItem(TX_KEY); localStorage.removeItem(CAT_KEY);
-  failed = ''; tab = 'cards'; filled.clear(); render();
+  localStorage.removeItem(LINK_KEY); localStorage.removeItem(DATA_KEY); localStorage.removeItem(TX_KEY); localStorage.removeItem(CAT_KEY); localStorage.removeItem(WRITE_KEY);
+  failed = ''; omitError = null; tab = 'cards'; filled.clear(); render();
 });
 // Reopening from the home screen often resumes the old page instead of loading it.
 document.addEventListener('visibilitychange', () => {

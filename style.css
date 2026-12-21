@@ -12,7 +12,7 @@ h3 { font-size:15px; font-weight:600; margin:0; overflow-wrap:anywhere; }
 h4 { font-size:14px; font-weight:400; margin:0; overflow-wrap:anywhere; }
 p { margin:0; }
 #status, .meta, #hint { color:var(--muted); font-size:13px; }
-#status.error, #setup-error { color:var(--full); font-size:13px; }
+#status.error, #setup-error, #ask-error { color:var(--full); font-size:13px; }
 button { font:inherit; min-height:44px; padding:0 16px; border:0; border-radius:22px; background:var(--panel); color:var(--ink); cursor:pointer; }
 button:active { opacity:.7; }
 button:disabled { opacity:.5; }
@@ -55,6 +55,23 @@ h2 { display:flex; justify-content:space-between; }
 .item > div:not(.squares):not(.end) { flex:1; min-width:0; overflow-wrap:anywhere; } .item b { font-weight:600; } .item .squares { width:100%; }
 .end { text-align:right; } .end .num { font-weight:600; } .end .meta { display:block; font-weight:400; }
 .omitted b, .omitted .num { text-decoration:line-through; color:var(--muted); }
+.end .acts { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:0 10px; }
+@media (max-width:359px) { .acts { max-width:92px; margin-left:auto; } }
+.omit { position:relative; min-height:24px; padding:0; border-radius:4px; background:none; color:var(--muted); font-size:13px; text-decoration:underline; text-underline-offset:3px; }
+.omit::after { content:""; position:absolute; inset:-10px -12px; }
+.item .fail { width:100%; color:var(--full); font-size:13px; }
+dialog { width:min(398px,100% - 32px); padding:0; border:0; border-radius:16px; background:var(--panel); color:var(--ink); }
+dialog::backdrop { background:#0008; }
+#ask-cancel { background:none; color:var(--muted); font-weight:400; }
+/* Once connected the page is pinned and only main scrolls, up and down. That is
+   what stops pinch and double-tap zoom, sideways drift and iOS bounce. */
+html.locked, .locked body { position:fixed; inset:0; width:100%; height:100%; overflow:hidden; overscroll-behavior:none; touch-action:pan-y; }
+.locked main { height:100%; max-width:none; overflow:hidden auto; overscroll-behavior:none; touch-action:pan-y; padding-inline:max(16px,calc((100% - 398px) / 2)); }
+.locked #nav, .locked dialog { touch-action:pan-y; }
+/* Pull to refresh: the page follows the finger and uncovers five squares. */
+#pull { position:absolute; inset:calc(20px + env(safe-area-inset-top)) 0 auto; display:flex; justify-content:center; gap:3px; visibility:hidden; }
+#pull.show { visibility:visible; }
+#pull i { width:12px; height:12px; border-radius:2.5px; background:var(--ghost); opacity:.45; } #pull i.on { background:var(--ink); opacity:1; }
 .tile { width:36px; height:36px; border-radius:10px; background:var(--cell); display:grid; place-items:center; }
 .ico { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
 select { display:block; font:inherit; font-size:16px; min-height:32px; margin-left:-4px; border:0; background:none; color:var(--muted); }
@@ -67,5 +84,9 @@ select { display:block; font:inherit; font-size:16px; min-height:32px; margin-le
 @media (prefers-reduced-motion: no-preference) {
   .wait .on, .wait .was { fill:var(--cell); }
   .go .on, .go .was { animation:fill .22s both; animation-delay:calc(120ms + var(--c) * 24ms); }
+  main.settle { transition:transform .22s ease-out; }
+  #pull.busy i { animation-name:pulse; animation-duration:1s; animation-iteration-count:infinite; animation-direction:alternate; }
+  #pull i:nth-child(2) { animation-delay:.12s; } #pull i:nth-child(3) { animation-delay:.24s; } #pull i:nth-child(4) { animation-delay:.36s; } #pull i:nth-child(5) { animation-delay:.48s; }
+  @keyframes pulse { to { opacity:.2; } }
   @keyframes fill { from { fill:var(--cell); } }
 }

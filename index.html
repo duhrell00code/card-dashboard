@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="pull" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
 <main>
   <header>
     <div>
@@ -40,6 +41,16 @@
   <button type="button" data-tab="spending">Spending</button>
   <button type="button" data-tab="transactions">Transactions</button>
 </div></nav>
+<dialog id="ask" aria-labelledby="ask-title">
+  <form id="ask-form">
+    <label id="ask-title" for="write">Omit token</label>
+    <p id="ask-hint" class="meta">Paste the WEBAPP_WRITE_TOKEN from your script. You only do this once, and it is saved only on this device.</p>
+    <input id="write" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ask-hint ask-error" required>
+    <p id="ask-error" class="error" role="alert"></p>
+    <button type="submit">Save and continue</button>
+    <button type="button" id="ask-cancel">Cancel</button>
+  </form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>
