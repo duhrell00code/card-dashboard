@@ -55,7 +55,7 @@ function daysToReset(cycleEnd) {
 }
 function resetText(cycleEnd) {
   const days = daysToReset(cycleEnd);
-  if (days <= 0) return 'Cycle ended, needs refresh';
+  if (days <= 0) return 'Cycle ended, pull down to refresh';
   const date = new Date(Date.parse(cycleEnd) + 86400000).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', timeZone: 'UTC' });
   return 'Resets ' + date + (days === 1 ? ' (tomorrow)' : ' (' + days + ' days)');
 }
@@ -254,7 +254,7 @@ let omitError = null, edits = 0, queue = Promise.resolve(), waiting = null;
 const OMIT_ERRORS = {
   'omit-not-set-up': 'Add WEBAPP_WRITE_TOKEN to the script first.',
   busy: 'The tracker is busy logging. Try again in a minute.',
-  'not-found': 'This charge was not found in the Sheet. Refresh and try again.',
+  'not-found': 'This charge was not found in the Sheet. Pull down to refresh, then try again.',
   'amount-unknown': 'The original amount is missing. Fix this one in the Sheet.',
 };
 function askToken(id, omit, error) {
@@ -322,7 +322,7 @@ function seg(options, current, label, pick) {
 }
 
 function spendingView(tx) {
-  if (!tx.months) return [el('p', 'note', 'Spending needs the updated Google script. Once it is deployed, tap Refresh.')];
+  if (!tx.months) return [el('p', 'note', 'Spending needs the updated Google script. Once it is deployed, pull down to refresh.')];
   const month = tx.month, monthTx = tx.transactions.filter(t => (t.date || '').startsWith(month)), sum = total(monthTx);
   const mName = (m, len) => new Date(m + '-01T00:00:00Z').toLocaleDateString('en-SG', { month: len, timeZone: 'UTC' });
   const panel = el('section', 'panel'), top = el('div', 'top');
@@ -392,9 +392,8 @@ function renderStatus() {
   const link = read(LINK_KEY), data = link && read(DATA_KEY);
   document.documentElement.classList.toggle('locked', !!link);
   $('setup').hidden = !!link;
-  $('refresh').hidden = $('nav').hidden = !link;
+  $('nav').hidden = !link;
   $('disconnect').hidden = !link || tab !== 'cards';
-  $('refresh').disabled = busy;
   const when = data ? 'Updated ' + age(data.updatedAt) : '';
   $('status').textContent = !link ? '' : failed ? failed + (when ? ' ' + when + '.' : '') : busy ? (when ? when + ', refreshing…' : 'Loading…') : when;
   $('status').className = link && failed ? 'error' : '';
@@ -407,7 +406,7 @@ function render() {
   const out = [], tx = read(TX_KEY);
   $('title').textContent = data && tab !== 'cards' ? { spending: 'Spending', transactions: 'Transactions' }[tab] : 'Left to spend';
   document.querySelectorAll('#nav button').forEach(b => { if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  if (data && tab !== 'cards') out.push(...(tx ? (tab === 'spending' ? spendingView(tx) : transactionsView(tx)) : [el('p', 'note', busy ? 'Loading…' : 'Nothing loaded yet. Tap Refresh.')]));
+  if (data && tab !== 'cards') out.push(...(tx ? (tab === 'spending' ? spendingView(tx) : transactionsView(tx)) : [el('p', 'note', busy ? 'Loading…' : 'Nothing loaded yet. Pull down to refresh.')]));
   else if (data) {
     byBank(groupCards(data.cards)).forEach(b => out.push(el('h2', 'bank', b.name), ...b.list.map(cardView)));
     if (!out.length) out.push(el('p', 'note', 'No active cards in the Cards tab.'));
@@ -450,7 +449,10 @@ $('setup').addEventListener('submit', async ev => {
   clearTimeout(slow);
   button.disabled = false; button.textContent = 'Connect';
 });
-$('refresh').addEventListener('click', refresh);
+// No button: pull down on a phone, or press R on a keyboard.
+document.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.closest('input, select, dialog')) refresh();
+});
 $('ask-form').addEventListener('submit', ev => {
   ev.preventDefault();
   const token = $('write').value.trim(), next = waiting;
@@ -462,7 +464,7 @@ $('ask-form').addEventListener('submit', ev => {
 $('ask-cancel').addEventListener('click', () => $('ask').close());
 $('ask').addEventListener('close', () => { $('write').value = ''; waiting = null; });
 
-// Pull down from the top to refresh. The Refresh button does the same.
+// Pull down from the top to refresh.
 const main = document.querySelector('main'), PULL = 64;
 let pull = null, dist = 0;
 function movePull(px) {
